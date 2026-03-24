@@ -1441,6 +1441,91 @@ async def analyze_image_assets(
         return f"Error analyzing image assets: {str(e)}"
 
 @mcp.tool()
+async def update_campaign_budget(
+    customer_id: str = Field(description="Google Ads customer ID (10 digits, no dashes). Example: '9873186703'"),
+    campaign_name: str = Field(description="Full or partial campaign name to search for (case-insensitive)"),
+    new_budget_amount: float = Field(description="New budget amount in the account's currency (e.g. 100.0 for R$100)")
+) -> str:
+    """
+    Update the daily budget of a campaign found by name.
+
+    Searches for a campaign whose name contains the given string (case-insensitive),
+    then updates its associated campaign budget to the specified amount.
+
+    Args:
+        customer_id: The Google Ads customer ID (10 digits, no dashes)
+        campaign_name: Partial or full campaign name to match
+        new_budget_amount: New budget value in the account's currency unit (not micros)
+
+    Returns:
+        Success message with campaign details, or an error message
+    """
+    try:
+        creds = get_credentials()
+        headers = get_headers(creds)
+        formatted_customer_id = format_customer_id(customer_id)
+
+        # Step 1: Find campaigns matching the name
+        search_url = f"https://googleads.googleapis.com/{API_VERSION}/customers/{formatted_customer_id}/googleAds:search"
+        query = (
+            "SELECT campaign.id, campaign.name, campaign.campaign_budget "
+            "FROM campaign "
+            "WHERE campaign.status != 'REMOVED'"
+        )
+        response = requests.post(search_url, headers=headers, json={"query": query})
+        if response.status_code != 200:
+            return f"Error fetching campaigns: {response.text}"
+
+        results = response.json().get("results", [])
+        name_lower = campaign_name.lower()
+        matches = [
+            r for r in results
+            if name_lower in r.get("campaign", {}).get("name", "").lower()
+        ]
+
+        if not matches:
+            return f"No campaign found matching '{campaign_name}' in account {formatted_customer_id}."
+        if len(matches) > 1:
+            names = [r["campaign"]["name"] for r in matches]
+            return (
+                f"Multiple campaigns match '{campaign_name}': {names}. "
+                "Please provide a more specific name."
+            )
+
+        campaign = matches[0]["campaign"]
+        campaign_display_name = campaign["name"]
+        budget_resource_name = campaign["campaignBudget"]
+
+        # Step 2: Mutate the campaign budget
+        amount_micros = int(new_budget_amount * 1_000_000)
+        mutate_url = f"https://googleads.googleapis.com/{API_VERSION}/customers/{formatted_customer_id}/campaignBudgets:mutate"
+        payload = {
+            "operations": [
+                {
+                    "update": {
+                        "resourceName": budget_resource_name,
+                        "amountMicros": str(amount_micros)
+                    },
+                    "updateMask": "amountMicros"
+                }
+            ]
+        }
+        mutate_response = requests.post(mutate_url, headers=headers, json=payload)
+        if mutate_response.status_code != 200:
+            return f"Error updating budget: {mutate_response.text}"
+
+        return (
+            f"Budget updated successfully!\n"
+            f"Campaign: {campaign_display_name}\n"
+            f"New budget: {new_budget_amount:.2f} (account currency)\n"
+            f"Budget resource: {budget_resource_name}"
+        )
+
+    except Exception as e:
+        return f"Error updating campaign budget: {str(e)}"
+
+
+@mcp.tool()
 async def list_resources(
     customer_id: str = Field(description="Google Ads customer ID (10 digits, no dashes). Example: '9873186703'")
 ) -> str:
